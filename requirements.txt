@@ -1,0 +1,8 @@
+# PyTorch is installed separately for each machine (developed with torch 2.7.1).
+transformers==5.22.1
+datasets==5.1.0
+scikit-learn==1.7.1
+pandas==2.2.3
+numpy
+matplotlib
+pytest
