@@ -1,8 +1,14 @@
-# PyTorch is installed separately for each machine (developed with torch 2.7.1).
+# Python 3.10+ (developed and tested with Python 3.13.5).
+# Versions are the ones every reported number was produced with.
+# torch: the default wheel runs on CPU and on NVIDIA GPUs. If you need a specific CUDA build,
+# install it first from https://pytorch.org and pip will keep it.
+torch==2.7.1
 transformers==5.22.1
+tokenizers==0.23.3
 datasets==5.1.0
+safetensors==0.8.0
 scikit-learn==1.7.1
 pandas==2.2.3
-numpy
-matplotlib
-pytest
+numpy==2.1.2
+matplotlib==3.11.2
+pytest==9.2.0

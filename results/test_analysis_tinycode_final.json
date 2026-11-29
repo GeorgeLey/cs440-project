@@ -1,0 +1,130 @@
+{
+  "model": "tinycode_final",
+  "n_rows": 30655,
+  "overall": {
+    "Vulnerability_precision": 0.9145779025466212,
+    "Vulnerability_recall": 0.9074810982888978,
+    "Vulnerability_f1": 0.9110156796164984,
+    "SATD_precision": 0.9841986455981941,
+    "SATD_recall": 0.8633663366336634,
+    "SATD_f1": 0.9198312236286921,
+    "mean_f1": 0.9154234516225952
+  },
+  "bootstrap_95": {
+    "Vulnerability_f1": [
+      0.9069,
+      0.9152
+    ],
+    "SATD_f1": [
+      0.901,
+      0.9368
+    ],
+    "mean_f1": [
+      0.9058,
+      0.9243
+    ]
+  },
+  "satd_recall_by_comment": {
+    "with_comment": {
+      "positives": 462,
+      "found": 435,
+      "recall": 0.9416
+    },
+    "without_comment": {
+      "positives": 43,
+      "found": 1,
+      "recall": 0.0233
+    }
+  },
+  "duplicates_of_train": 386,
+  "without_duplicates": {
+    "Vulnerability_precision": 0.9148569108991272,
+    "Vulnerability_recall": 0.9073980875691998,
+    "Vulnerability_f1": 0.9111122340694324,
+    "SATD_precision": 0.9840546697038725,
+    "SATD_recall": 0.864,
+    "SATD_f1": 0.9201277955271566,
+    "mean_f1": 0.9156200147982945
+  },
+  "length_tokens": {
+    "mean": 135.2,
+    "median": 100,
+    "over_512_share": 0.0012
+  },
+  "by_length": {
+    "0-50": {
+      "rows": 7079,
+      "vuln_rate": 0.066,
+      "Vulnerability_f1": 0.8392,
+      "SATD_f1": 0.8
+    },
+    "50-100": {
+      "rows": 8226,
+      "vuln_rate": 0.222,
+      "Vulnerability_f1": 0.8922,
+      "SATD_f1": 0.8493
+    },
+    "100-200": {
+      "rows": 8244,
+      "vuln_rate": 0.406,
+      "Vulnerability_f1": 0.9082,
+      "SATD_f1": 0.895
+    },
+    "200-512": {
+      "rows": 7069,
+      "vuln_rate": 0.62,
+      "Vulnerability_f1": 0.9292,
+      "SATD_f1": 0.9433
+    },
+    "512-inf": {
+      "rows": 37,
+      "vuln_rate": 0.649,
+      "Vulnerability_f1": 0.75,
+      "SATD_f1": 1.0
+    }
+  },
+  "by_project": {
+    "Chrome": {
+      "rows": 2802,
+      "vuln_rate": 0.175,
+      "Vulnerability_f1": 0.7364
+    },
+    "Chromium": {
+      "rows": 715,
+      "vuln_rate": 0.271,
+      "Vulnerability_f1": 0.9063
+    },
+    "Linux Kernel": {
+      "rows": 23376,
+      "vuln_rate": 0.327,
+      "Vulnerability_f1": 0.9298
+    },
+    "Mozilla Firefox": {
+      "rows": 542,
+      "vuln_rate": 0.28,
+      "Vulnerability_f1": 0.8984
+    },
+    "linux": {
+      "rows": 1710,
+      "vuln_rate": 0.378,
+      "Vulnerability_f1": 0.9201
+    },
+    "qemu": {
+      "rows": 593,
+      "vuln_rate": 0.683,
+      "Vulnerability_f1": 0.825
+    }
+  },
+  "keyword_rule": {
+    "SATD_precision": 1.0,
+    "SATD_recall": 0.8772,
+    "SATD_f1": 0.9346,
+    "mean_f1_with_model_vuln": 0.9228
+  },
+  "model_or_rule": {
+    "SATD_precision": 0.9845,
+    "SATD_recall": 0.8792,
+    "SATD_f1": 0.9289,
+    "mean_f1_with_model_vuln": 0.9199
+  }
+}

@@ -5,3 +5,10 @@ __pycache__/
 *.egg-info/
 .ipynb_checkpoints/
 .venv/
+
+# LaTeX build files (paper/main.pdf is kept)
+paper/*.aux
+paper/*.log
+paper/*.blg
+paper/*.bbl
+paper/*.out

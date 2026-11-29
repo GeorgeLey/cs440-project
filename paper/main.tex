@@ -1,0 +1,327 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\gf}{\,GFLOPs}
+
+\begin{document}
+
+\title{TinyCode: A Small Convolutional Network for Joint Vulnerability and Self-Admitted Technical Debt Detection\\
+{\large NLBSE'27 Tool Competition: Multitask Code Classification}}
+
+\author{
+\IEEEauthorblockN{George Ley, Ethan Obiri-Yeboah, Austin Reynolds}
+\IEEEauthorblockA{Department of Computer Science, Colorado State University, Fort Collins, CO, USA}
+}
+
+\maketitle
+
+\begin{abstract}
+The NLBSE'27 tool competition asks for one model that reads a C/C++ function and predicts two labels: whether the function is vulnerable and whether it contains self-admitted technical debt (SATD). Entries are ranked by a score in which 60\% rewards mean F1 and 40\% rewards low inference runtime and compute. The organizers' baseline, a fine-tuned CodeBERT, reaches a mean F1 of 0.910 on the public test set at 2.67 million GFLOPs. We present TinyCode, a 2.7M-parameter network of gated, dilated convolutions trained from scratch on the competition's training data only. It combines a code-aware byte-pair-encoding tokenizer, knowledge distillation from a larger convolutional teacher, and length-aware inference that skips padding inside the model. On the public test set TinyCode reaches a mean F1 of 0.915 (95\% bootstrap interval 0.906--0.924) at 7,341 GFLOPs, 363 times less compute than the baseline, which raises the competition score from 0.730 to about 0.946. The gain comes almost entirely from efficiency. Our mean F1 is statistically indistinguishable from the baseline's; SATD F1 improves (0.920 vs.\ 0.881), but vulnerability F1 drops (0.911 vs.\ 0.939). Error analysis shows that SATD misses concentrate in functions that contain no comment, and vulnerability misses in short functions and in one project. Code, the trained model and reproduction scripts are released with this paper.
+\end{abstract}
+
+\begin{IEEEkeywords}
+code classification, vulnerability detection, self-admitted technical debt, efficient deep learning, knowledge distillation, convolutional neural networks
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+Two kinds of problems hide in source code that developers would like flagged automatically. \emph{Vulnerabilities} are weaknesses such as unchecked buffer copies or missing bounds checks that an attacker can exploit. \emph{Self-admitted technical debt} (SATD) is a shortcut that the developer knowingly took and documented in a comment, for example \texttt{// TODO: hack, fix later}~\cite{potdar2014satd}. The first is a property of the code, the second mostly a property of the comments. The NLBSE'27 tool competition~\cite{nlbse27tools} asks whether one model can predict both at once from a whole C/C++ function, code and comments together.
+
+The competition's ranking formula makes this an efficiency problem as much as an accuracy problem:
+\begin{equation}
+\begin{split}
+\text{score} ={}& 0.6\,\overline{F1} + 0.2\max\!\Big(1-\tfrac{\text{runtime}_s}{1000},0\Big) \\
+& + 0.2\max\!\Big(1-\tfrac{\text{GFLOPs}}{3{,}000{,}000},0\Big),
+\end{split}
+\label{eq:score}
+\end{equation}
+where runtime and GFLOPs are totals over the evaluated set. The organizers' baseline fine-tunes CodeBERT~\cite{feng2020codebert} (125M parameters) and reaches a mean F1 of 0.910 on the public test set, but uses 2.67 million GFLOPs and 192\,s on an NVIDIA T4. On the hidden test set, which is twice as large, it would exceed the GFLOP budget and receive no credit for compute at all. The score therefore rewards a model that is far cheaper even if it is only about as accurate.
+
+We took this at face value and asked how small a model can be while matching the baseline's mean F1. Our answer, TinyCode, is a stack of four gated, dilated convolutional blocks over a byte-pair-encoded token sequence, trained from random initialization on the competition's training split. It has 2.7M parameters, 75\% of which are an embedding table that costs no arithmetic at inference.
+
+This paper makes four contributions:
+\begin{itemize}
+\item A from-scratch convolutional model that matches CodeBERT's mean F1 on the public test set (0.915 vs.\ 0.910) with 45 times fewer parameters and 363 times less compute.
+\item Two design choices that work inside the organizers' unchanged evaluation loop: length-aware sub-batching in the model's forward pass, which removes 64\% of the compute spent on padding, and per-label thresholds folded into a fixed logit bias.
+\item A note on measurement. The organizers' FLOP counter ignores several operators, and we describe how we kept our count honest.
+\item An error analysis of where each label fails, including a comparison with a four-keyword comment rule, which outperforms every learned model we trained, including ours, on SATD.
+\end{itemize}
+
+We also report what did not work and where our model is weaker than the baseline, most importantly vulnerability F1.
+
+%=====================================================================
+\section{Related Work}
+%=====================================================================
+
+\textbf{SATD detection.} Potdar and Shihab~\cite{potdar2014satd} introduced SATD and found that a small set of comment patterns identifies most of it. Later work replaced hand-written patterns with learned classifiers over comments: maximum-entropy models with NLP features~\cite{maldonado2017nlp}, text-mining ensembles~\cite{huang2018satd} and convolutional networks~\cite{ren2019satd}. Classifying comment types more broadly is the topic of earlier NLBSE competitions, built on the class-comment taxonomy of Rani et~al.~\cite{rani2021comments}. These studies classify comments in isolation. The NLBSE'27 task instead gives the whole function, so a model must find the comment inside the code, and some SATD-labelled functions in the data contain no comment at all.
+
+\textbf{Vulnerability detection.} Deep learning for function-level vulnerability detection in C/C++ ranges from convolutional networks over lexed tokens~\cite{russell2018vuln} and recurrent models over program slices~\cite{li2018vuldeepecker} to graph neural networks over code property graphs~\cite{zhou2019devign}. Datasets mined from vulnerability-fixing commits, such as Big-Vul~\cite{fan2020bigvul} and DiverseVul~\cite{chen2023diversevul}, are the usual benchmarks. Russell et~al.~\cite{russell2018vuln} is the closest to our design: a CNN over a custom C/C++ lexer, applied to single functions. We add gating, dilation and multitask outputs, and optimize for a compute budget.
+
+\textbf{Pre-trained code models and compression.} Transformer~\cite{vaswani2017attention} encoders pre-trained on code, such as CodeBERT~\cite{feng2020codebert}, GraphCodeBERT~\cite{guo2021graphcodebert} and CodeT5~\cite{wang2021codet5}, are the default backbone for code classification, including this competition's baseline. Their cost has motivated compression. Knowledge distillation~\cite{hinton2015distill} trains a small student on a large teacher's outputs, as in DistilBERT~\cite{sanh2019distilbert} and Compressor, which shrinks code models to 3\,MB~\cite{shi2022compressor}. Tang et~al.~\cite{tang2019distilling} showed that a task-specific BERT can be distilled into a small non-transformer network with little loss, and Turc et~al.~\cite{turc2019wellread} released compact pre-trained BERTs, one of which we use as a comparison point. Our teacher is itself a convolutional network, so distillation here serves to regularize the student rather than to compress a pre-trained model.
+
+\textbf{Convolutional sequence models.} CNNs are a strong baseline for text classification~\cite{kim2014cnn}. Gated linear units~\cite{dauphin2017gated} and dilated convolutions~\cite{yu2016dilated,bai2018tcn} let a shallow stack see long contexts at a cost linear in the sequence length, unlike the quadratic attention of a transformer. We combine both, with layer normalization~\cite{ba2016layernorm} and residual connections.
+
+\textbf{Efficiency as an objective.} Strubell et~al.~\cite{strubell2019energy} and Schwartz et~al.~\cite{schwartz2020green} argued for reporting the compute cost of models alongside accuracy. This competition builds that into its ranking, which is why our model selection uses the same trade-off (Section~\ref{sec:selection}).
+
+%=====================================================================
+\section{Method}
+%=====================================================================
+
+\subsection{Task, Data and Evaluation Protocol}
+
+The dataset~\cite{nlbse27tools} contains C/C++ functions from 15 projects (76\% from the Linux kernel), formatted with clang-format by the organizers. Each row has the function text and two binary labels, [vulnerability, SATD]. The public training split has 214,586 rows and the public test split 30,655; a hidden test split of 61,311 rows is used for the final ranking. 32.8\% of functions are vulnerable and only 1.65\% contain SATD.
+
+We hold out 10\% of the training split as a validation set (21,459 rows, stratified on the label pair, seed 42), shared by the whole team and checked by a fingerprint at load time. All choices of model, epoch and threshold were made on this validation set; the public test set was used only to report final numbers. Our evaluation code reproduces the organizers' notebook: the whole set is tokenized at once with padding to the longest row and truncation at 512 tokens, the model runs in batches of 600 under mixed precision, and each batch is repeated ten times while \texttt{torch.profiler} times the forward passes and counts FLOPs. Profiling the published baseline with this code gives 2,666,510\gf{}, exactly the organizers' figure.
+
+Table~\ref{tab:score} breaks the baseline's score into its terms. Its compute term is already only 0.022 on the public test set, and it reaches zero on the hidden set. A change of 0.01 in mean F1 is worth 0.006 points of score, the same as 30\,s of runtime or 90,000\gf{}. A model that is slightly less accurate but much cheaper therefore wins.
+
+\begin{table}[t]
+\caption{Competition score by term (Eq.~\ref{eq:score}). Hidden set: twice the rows, so runtime and GFLOPs are about twice as large.}
+\label{tab:score}
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{CodeBERT baseline} & TinyCode \\
+\cmidrule(lr){2-3}\cmidrule(l){4-4}
+Term & public & hidden & public \\
+\midrule
+$0.6\times$ mean F1 & 0.546 & 0.546 & 0.549 \\
+runtime term & 0.162 & 0.123 & 0.197$^{*}$ \\
+GFLOP term & 0.022 & 0.000 & 0.200 \\
+\midrule
+\textbf{score} & \textbf{0.730} & \textbf{0.669} & \textbf{0.946}$^{*}$ \\
+\bottomrule
+\end{tabular}\\[2pt]
+\footnotesize $^{*}$Runtime measured on a CPU (13.3\,s), not on the organizers' T4.
+\end{table}
+
+\subsection{Tokenizer}
+
+CodeBERT's tokenizer, trained on natural language and code from several languages, splits C operators such as \texttt{->} and \texttt{\&\&} into pieces, and 10.6\% of test functions exceed its 512-token limit. We train our own byte-pair-encoding (BPE) tokenizer~\cite{sennrich2016bpe} on the functions of our training part only. A regular expression first splits text into identifiers, numbers, the comment markers \texttt{//}, \texttt{/*} and \texttt{*/}, multi-character operators (e.g.\ \texttt{->}, \texttt{<<=}, \texttt{\&\&}) and single symbols, and discards whitespace; BPE then learns a vocabulary of 16,000 tokens. Test functions average 135 tokens (median 100) against 235 (median 175) with CodeBERT's tokenizer, and only 0.12\% are truncated at 512. No external data or pre-trained weights are used anywhere in TinyCode.
+
+\subsection{Architecture}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=3mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=10mm, inner sep=3pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (in) {C/C++\\function};
+\node[box, right=of in] (tok) {BPE tokens\\(16k vocab,\\ $\le$512)};
+\node[box, right=of tok] (emb) {Embedding\\$d{=}128$};
+\node[box, right=6mm of emb, fill=blue!6] (blk) {LayerNorm $\rightarrow$ Conv $1{\times}5$, $d\rightarrow 2d$\\dilation $1,2,4,8$\\ gate: $a\odot\sigma(b)$ \; + residual};
+\node[box, right=6mm of blk] (pool) {max $\Vert$ mean\\pooling\\($2d$)};
+\node[box, right=of pool] (mlp) {MLP\\$256{\to}128{\to}2$\\+ logit bias};
+\node[box, right=of mlp] (out) {[vuln,\\SATD]};
+\draw[arr] (in) -- (tok); \draw[arr] (tok) -- (emb); \draw[arr] (emb) -- (blk);
+\draw[arr] (blk) -- (pool); \draw[arr] (pool) -- (mlp); \draw[arr] (mlp) -- (out);
+\node[font=\footnotesize, above=1mm of blk] {$\times 4$ residual blocks (receptive field 61 tokens)};
+\node[draw, dashed, rounded corners=2pt, fit=(emb)(blk)(pool)(mlp), inner sep=5pt, label={[font=\footnotesize]below:inference: rows sorted by length, run in groups of 100, each group cropped to its longest row}] {};
+\end{tikzpicture}
+\caption{TinyCode. One shared encoder produces both labels; padded positions are masked in every block and in pooling.}
+\label{fig:arch}
+\end{figure*}
+
+Figure~\ref{fig:arch} shows the model. Tokens are embedded in $d=128$ dimensions and passed through four residual blocks. Each block applies layer normalization, then a convolution with kernel width 5 that doubles the channels; the two halves $a,b$ are combined by a gated linear unit $a\odot\sigma(b)$~\cite{dauphin2017gated}, followed by dropout (0.1) and a residual connection. The dilations 1, 2, 4 and 8~\cite{yu2016dilated} give each output position a receptive field of 61 tokens at a cost linear in the sequence length. Max pooling and mean pooling over the valid positions are concatenated and passed to a two-layer MLP with two output logits, one per label, trained with binary cross-entropy. The two tasks share every layer except the final linear map~\cite{caruana1997multitask}.
+
+Padding is masked after each normalization and before each convolution. An early version masked before the normalization; because the normalization has a learned bias, padded positions then became non-zero and leaked into the convolution, so a function's prediction depended slightly on how much padding it received. Our unit tests now check that predictions are identical with and without padding.
+
+The model has 2,738,562 parameters: the embedding table holds 2,048,000 of them, the four blocks 657,408 and the classifier 33,154.
+
+\subsection{Length-Aware Inference}
+
+The official harness pads every row to the longest function in the whole set, here 512 tokens, although the median function has 100. Inside the model's \texttt{forward}, at inference time, we sort the rows of a batch by their true length, run them in groups of 100, and crop each group to its own longest row. Outputs are restored to the input order. Because padding is masked everywhere, predictions do not change; the compute that is skipped is really not performed, rather than hidden from the counter. This reduces the model's cost on the public test set from 20,610 to 7,341\gf{} (64\%) and works with the organizers' loop unchanged, since the model is loaded through the standard \texttt{AutoModelForSequenceClassification} interface.
+
+\subsection{Counting FLOPs Honestly}
+
+\texttt{torch.profiler} counts FLOPs for matrix multiplications, 2-D convolutions and element-wise additions and multiplications, but not for 1-D convolutions, embedding lookups or fused attention kernels. A model written with \texttt{Conv1d} would therefore report almost no compute. We implement every convolution as a \texttt{Conv2d} over a tensor of shape (batch, channels, 1, length), which the profiler counts, and a unit test compares the counted FLOPs with an analytical formula. The counter's blind spots also flatter CodeBERT, whose attention products in fused kernels are not in its 2.67 million GFLOPs, so the true gap is, if anything, larger.
+
+\subsection{Training and Distillation}
+
+All models are trained with AdamW~\cite{loshchilov2019adamw} (learning rate $10^{-3}$, weight decay 0.01), a one-cycle schedule with 6\% warm-up, batches of 128 functions grouped by similar length, gradient clipping at 1.0 and seed 42. After every epoch we compute validation mean F1 at threshold 0.5 and keep the best epoch.
+
+The final model is distilled~\cite{hinton2015distill} from a wider teacher: the same architecture with $d=256$ (6.85M parameters, dropout 0.15, 6 epochs), which reached a validation mean F1 of 0.920. The student's loss is
+\begin{equation}
+\mathcal{L} = \tfrac12\,\text{BCE}(z, y) + \tfrac12\,\text{BCE}(z, p_T),
+\end{equation}
+where $z$ are the student's logits, $y$ the true labels and $p_T$ the teacher's probabilities on the training functions. The student trained for 8 epochs; the best was epoch 7. On a 24-thread CPU (Intel i7-13700K) the teacher took about 2.5 hours and the student about 50 minutes.
+
+\subsection{Thresholds}
+
+After training, we choose a threshold per label on the validation set from a grid of 0.05 to 0.95 (ties broken toward 0.5). Because the organizers threshold sigmoid outputs at a fixed 0.5, we fold each threshold $t$ into a constant logit bias $-\log\frac{t}{1-t}$, so that their rule reproduces ours. For the final model the thresholds are 0.49 and 0.50, so this changes almost nothing.
+
+\subsection{Model Selection}
+\label{sec:selection}
+
+Before the distilled model existed, we fixed the selection rule as the highest value of $0.6\,\overline{F1}_{\text{val}} + 0.2\,(1 - 2G/3{,}000{,}000)$, where $G$ is the GFLOPs on the public test set and the factor 2 projects to the hidden set. Runtime was left out because we could not measure it on the organizers' GPU. The distilled $d=128$ model scored 0.7496 under this rule, the $d=256$ teacher 0.7483 and the plain $d=128$ model 0.7483.
+
+%=====================================================================
+\section{Results}
+%=====================================================================
+
+\subsection{Public Test Set}
+
+\begin{table*}[t]
+\caption{Public test set (30,655 functions), organizers' procedure, threshold 0.5. Intervals are 95\% bootstrap intervals over test rows (1,000 resamples).}
+\label{tab:main}
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lccccrrrr@{}}
+\toprule
+Model & Vuln.\ P / R & Vuln.\ F1 & SATD P / R & SATD F1 & Mean F1 & Params & GFLOPs & Runtime \\
+\midrule
+CodeBERT baseline~\cite{feng2020codebert} & 0.943 / 0.935 & \textbf{0.939} & 0.978 / 0.802 & 0.881 & 0.910 & 124.6M & 2,666,510 & 192.1\,s (T4) \\
+TinyCode (ours) & 0.915 / 0.907 & 0.911 & 0.984 / 0.863 & \textbf{0.920} & \textbf{0.915} & 2.7M & \textbf{7,341} & 13.3\,s (CPU) \\
+\quad 95\% interval & & 0.907--0.915 & & 0.901--0.937 & 0.906--0.924 & & & \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:main} compares TinyCode with the baseline. TinyCode's mean F1 is 0.915 against 0.910, with 363 times fewer GFLOPs and 45 times fewer parameters. The baseline's mean F1 lies inside our 95\% interval, so the two are not distinguishable on this test set~\cite{efron1993bootstrap}; the improvement in score comes from the compute and runtime terms. The two labels move in opposite directions. SATD F1 rises from 0.881 to 0.920, mainly through recall (0.863 vs.\ 0.802) at equal precision. Vulnerability F1 falls from 0.939 to 0.911, and the baseline's value lies above our interval, so this loss is real.
+
+With the 13.3\,s that the full evaluation takes on our CPU, Eq.~\ref{eq:score} gives a score of 0.946 against the baseline's 0.730 (Table~\ref{tab:score}). We could not measure runtime on a T4, the organizers' GPU; even a pessimistic 60\,s would give 0.937. On the hidden set, assuming twice the GFLOPs (about 14,700), TinyCode's compute term stays at 0.199, while CodeBERT's drops to zero.
+
+\subsection{What We Tried}
+
+\begin{table}[t]
+\caption{Configurations compared on the validation set (21,459 rows). F1 with thresholds tuned on the same split, hence slightly optimistic. GFLOPs on the public test set.}
+\label{tab:ablation}
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccr@{}}
+\toprule
+Model & Mean & Vuln. & SATD & GFLOPs \\
+\midrule
+\textbf{CNN $d$=128, distilled (final)} & \textbf{0.918} & 0.913 & 0.922 & 7,341 \\
+CNN $d$=256 (teacher) & 0.920 & 0.919 & 0.922 & 29,331 \\
+CNN $d$=128, seed 42 & 0.915 & 0.908 & 0.923 & 7,341 \\
+CNN $d$=128, seed 43 & 0.915 & 0.910 & 0.920 & 7,341 \\
+CNN $d$=128, custom init. & 0.911 & 0.898 & 0.923 & 7,341 \\
+\quad + 10\% token dropout & 0.908 & 0.888 & 0.928 & 7,341 \\
+\quad + layout tokens & 0.906 & 0.888 & 0.924 & 7,341 \\
+BERT-tiny~\cite{turc2019wellread}, fine-tuned & 0.850 & 0.807 & 0.893 & 12,356 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} lists the configurations we trained in full. Doubling the width to $d=256$ gained 0.003 in validation mean F1 for four times the compute, which our selection rule rejects. Distilling that model into the $d=128$ student recovered most of the difference (0.918 vs.\ 0.915) at no extra cost at inference. Two seeds of the plain $d=128$ model agreed to within 0.0002. A custom initialization (small-variance embeddings, Kaiming-normal convolutions), which we used first, was worse than PyTorch's defaults; replacing 10\% of input tokens by an unknown token during training, and adding tokens for layout (Section~\ref{sec:threats}), both hurt.
+
+The best small pre-trained alternative we tried, BERT-tiny (2 layers, hidden size 128, 4.4M parameters) fine-tuned for 3 epochs, reached only 0.850 and cost more, since it runs on the full padded width. We tried one learning rate and three epochs, so this is not a tuned comparison, but it gave no sign that a small pre-trained transformer would approach the CNN. Dynamic int8 quantization of BERT-tiny left F1 unchanged (0.836 vs.\ 0.836 on 4,000 validation rows) and cut CPU time by 17\%, but it has no GPU kernels and FLOP counts do not change, so we did not pursue it.
+
+Shortening the input is not a viable saving for this model. Applied to the same trained $d=128$ model on validation, truncation at 384, 256 and 128 tokens lowered mean F1 from 0.915 to 0.912, 0.881 and 0.768. For CodeBERT, the same lengths would cut its GFLOPs to 2.0M, 1.3M and 0.67M while truncating 20\%, 35\% and 62\% of functions.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/f1_vs_cost.pdf}
+\caption{Validation mean F1 against GFLOPs on the public test set. The CodeBERT baseline (2,666,510 GFLOPs) is far off the right edge.}
+\label{fig:cost}
+\end{figure}
+
+Figure~\ref{fig:cost} plots accuracy against compute for these models.
+
+\subsection{Error Analysis}
+
+\begin{table}[t]
+\caption{TinyCode F1 on the public test set by function length (our tokens) and by project (projects with $\geq$500 test rows).}
+\label{tab:errors}
+\centering
+\small
+\begin{tabular}{@{}lrccc@{}}
+\toprule
+Subset & Rows & Vuln.\ rate & Vuln.\ F1 & SATD F1 \\
+\midrule
+$<$50 tokens & 7,079 & 0.07 & 0.839 & 0.800 \\
+50--99 & 8,226 & 0.22 & 0.892 & 0.849 \\
+100--199 & 8,244 & 0.41 & 0.908 & 0.895 \\
+200--511 & 7,069 & 0.62 & 0.929 & 0.943 \\
+\midrule
+Linux Kernel & 23,376 & 0.33 & 0.930 & \\
+linux & 1,710 & 0.38 & 0.920 & \\
+Chromium & 715 & 0.27 & 0.906 & \\
+Mozilla Firefox & 542 & 0.28 & 0.898 & \\
+qemu & 593 & 0.68 & 0.825 & \\
+Chrome & 2,802 & 0.18 & 0.736 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{SATD.} Of the 505 SATD-positive test functions, 462 contain a comment and 43 contain none. TinyCode finds 94.2\% of the former (435) and 1 of the latter. Its SATD recall of 0.863 is therefore limited mostly by rows in which there is no comment to read: the ceiling for any comment-based detector is $462/505 = 0.915$.
+
+\textbf{Vulnerability.} Errors concentrate in short functions and in specific projects (Table~\ref{tab:errors}). Vulnerability F1 is 0.839 for functions under 50 tokens and 0.929 for those of 200 or more. By project it ranges from 0.930 on the Linux kernel, which dominates training, to 0.736 on Chrome. Short functions carry little code to learn from, and the base rate of vulnerability differs widely between projects (7\% for short functions, 68\% in qemu), so a small model may partly learn project and length priors rather than the defect itself.
+
+\textbf{Keyword rule.} Our teammates' data exploration found that a rule ``\texttt{TODO}, \texttt{FIXME}, \texttt{HACK} or \texttt{XXX} inside a comment'', with the four words chosen on the training split, is a strong SATD detector. On the public test set it reaches SATD precision 1.000, recall 0.877 and F1 0.935, above both TinyCode (0.920) and the baseline (0.881). Combining it with TinyCode by logical OR gives 0.929. We report this as analysis, not as part of our entry, since we did not select it on validation.
+
+\textbf{Duplicates.} 386 test functions also appear in the training file (ignoring whitespace). Without them, TinyCode's mean F1 is 0.916, so they do not inflate our result.
+
+%=====================================================================
+\section{Discussion}
+%=====================================================================
+
+\subsection{Why a Small Model Wins}
+
+The competition's formula values compute so heavily that a model needs only to match the baseline's accuracy to win by a wide margin. TinyCode does this because both labels are largely \emph{local} properties. SATD is decided by a few words in a comment, and many vulnerabilities in this dataset correspond to short patterns, such as an unchecked copy or a missing length test, that a convolution with a 61-token receptive field and global max pooling can detect. A transformer's ability to relate any two positions is worth little here and costs quadratic attention. The task-specific tokenizer also helps: functions are 1.7 times shorter in our tokens than in CodeBERT's (mean 135 vs.\ 235), so almost nothing is truncated, and every layer runs on fewer positions.
+
+\subsection{The Vulnerability Gap}
+
+The main weakness of TinyCode is a vulnerability F1 3 points below CodeBERT's, a gap that is outside our confidence interval. The breakdown in Table~\ref{tab:errors} suggests two causes. First, the model is weakest on short functions, where the signal must come from a few tokens and from knowledge of the APIs involved, which CodeBERT acquired in pre-training and our from-scratch model did not. Second, it is weakest on projects that are under-represented in training (Chrome, qemu). Within our own runs, the wider $d=256$ model improved vulnerability F1 most (0.919 vs.\ 0.908 on validation), which points to capacity rather than input length as the limit. Matching the baseline's vulnerability F1 would be worth about 0.008 in score.
+
+\subsection{SATD and the Role of Comments}
+
+For SATD, TinyCode beats the baseline mainly because it reads the whole function: CodeBERT truncates 10.6\% of functions at 512 tokens and, according to our teammates' analysis, every SATD positive that the keyword rule finds and CodeBERT misses has its keyword past that cut-off. Yet a four-word rule beats both learned models. The learned models are not short of evidence but of a reliable way to use it: SATD positives are rare (1.65\%), and the clearest signal is a handful of tokens. Feeding the keyword signal to the model as an input feature, rather than as an override applied outside it, would keep the single-model requirement and is a natural next step.
+
+\subsection{Threats to Validity}
+\label{sec:threats}
+
+\textbf{Runtime.} All runtimes were measured on a 24-thread CPU, because no GPU was available to us; the organizers measure on a T4. F1 and GFLOPs do not depend on the hardware, but the runtime term in our score is an estimate.
+
+\textbf{Evaluation harness.} Our model loads through Hugging Face's \texttt{Auto} classes with \texttt{trust\_remote\_code=True}. If the organizers do not run custom model code, they would need to load it differently, and the length-aware inference depends on our \texttt{forward}.
+
+\textbf{Reuse of validation data.} About ten configurations and all thresholds were chosen on the same 21,459 validation rows, so validation numbers are slightly optimistic. The test result (0.915) is in line with them (0.918).
+
+\textbf{Test-set use.} The final model was evaluated on the public test set twice: once before and once after the padding fix described in Section~III-C. The fix was adopted on validation evidence (it changed 5 of 21,459 decisions and left validation F1 unchanged), and both test runs gave a mean F1 of 0.9154.
+
+\textbf{Dataset artifacts.} In the training split, none of the 96,444 functions that start with a newline is SATD-positive, against 3.0\% of the others, apparently because the source collections were formatted differently. A model that sees layout could exploit this. Our tokenizer discards whitespace, so TinyCode cannot; a variant with explicit layout tokens did not improve validation F1 (Table~\ref{tab:ablation}).
+
+\textbf{Seeds and statistics.} Most configurations were trained with one seed. Two seeds of the $d=128$ model agreed to 0.0002, but this does not bound the variance of other configurations. Bootstrap intervals cover sampling of test rows, not training randomness.
+
+\textbf{Generalization.} The hidden test set is drawn by the organizers from the same source; they state that public and hidden F1 differ by less than 0.5\%, which we could not verify.
+
+%=====================================================================
+\section{Conclusion and Future Work}
+%=====================================================================
+
+We presented TinyCode, a 2.7M-parameter convolutional network for the NLBSE'27 multitask code classification competition. Trained from scratch on the competition data, with a code-aware tokenizer, distillation from a wider convolutional teacher and inference that skips padding, it matches the CodeBERT baseline's mean F1 (0.915 vs.\ 0.910) at 1/363 of its compute, raising the competition score from 0.730 to about 0.946. It is better than the baseline on SATD and worse on vulnerabilities. Under a ranking that weighs cost, a small model designed for the task is a better choice than a large general one.
+
+Future work, in order of expected value:
+\begin{itemize}
+\item \textbf{Measure runtime on a T4}, so that the score no longer relies on a CPU estimate.
+\item \textbf{Close the vulnerability gap}: class weighting, a wider receptive field for short and project-specific functions, a larger distilled student, and distillation from a fine-tuned CodeBERT, which brings pre-trained knowledge of APIs, rather than from a CNN.
+\item \textbf{Build the keyword signal into the model}, for example as an input token added when a debt keyword appears in a comment, and compare it with separating comments from code in the input.
+\item \textbf{Evaluate across projects}, training without one project and testing on it, to measure how much of the vulnerability signal is project-specific.
+\end{itemize}
+
+\section*{Code and Data Availability}
+Code, the trained model, all logged results and the scripts that produce every number in this paper are available at
+\begin{center}\url{https://github.com/GeorgeLey/cs440-project}\end{center}
+The README gives step-by-step instructions. The trained model is \texttt{release/tinycode\_final.zip}; \texttt{scripts/reproduce\_final.sh} retrains it from scratch, \texttt{scripts/evaluate.py} runs the official evaluation, and \texttt{scripts/analyze\_test.py} produces the error analysis of Section~IV-C.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

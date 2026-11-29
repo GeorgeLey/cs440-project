@@ -27,23 +27,34 @@ OFFSET = {"cnn_d256_n4_torch": (-10, 7, "right"), "cnn_d128_n4_torch": (10, -10,
 prof.setdefault("cnn_d128_n4_distill", prof.get("cnn_d128_n4_torch"))  # same architecture, same GFLOPs
 pts = [(n, val.loc[n, "mean_f1"], prof[n], "pretrained" if n.startswith("bert") else "ours") for n in NAMES if n in val.index and prof.get(n)]
 
-fig, ax = plt.subplots(figsize=(7.2, 4.2), dpi=200)
-fig.patch.set_facecolor(SURFACE); ax.set_facecolor(SURFACE)
-for n, f1, g, kind in pts:
-    ax.plot(g / 1e3, f1, "o", ms=9, color=COLORS[kind], mec=SURFACE, mew=1.5, zorder=3)
-    dx, dy, ha = OFFSET.get(n, (10, 3, "left"))
-    ax.annotate(f"{NAMES[n]}: {f1:.3f}", (g / 1e3, f1), xytext=(dx, dy), textcoords="offset points", fontsize=8, color=INK, ha=ha)
-ax.set_xlim(0, 33); ax.set_ylim(0.84, 0.93)
-ax.set_xlabel("thousand GFLOPs, one pass over the public test set (organizers' profiler)", color=MUTED, fontsize=9)
-ax.set_ylabel("mean F1 on validation (tuned thresholds)", color=MUTED, fontsize=9)
-ax.set_title("Accuracy against compute. CodeBERT baseline: 2,667 thousand GFLOPs (off scale)", color=INK, fontsize=10, loc="left")
-ax.grid(True, axis="y", color=GRID, lw=0.8); ax.set_axisbelow(True)
-for s in ("top", "right"): ax.spines[s].set_visible(False)
-for s in ("left", "bottom"): ax.spines[s].set_color(GRID)
-ax.tick_params(colors=MUTED, labelsize=8)
-for kind, label in (("ours", "our CNN (from scratch, skips padding)"), ("pretrained", "pretrained, fine-tuned (pads to 512)")):
-    ax.plot([], [], "o", color=COLORS[kind], label=label)
-ax.legend(frameon=False, fontsize=8, labelcolor=INK, loc="lower right")
+
+def draw(path, size=(7.2, 4.2), scale=1.0, title=True, bg=SURFACE, short=False, legend="lower right"):
+    """scale < 1 shrinks markers, fonts and offsets for the column-width paper figure."""
+    fig, ax = plt.subplots(figsize=size, dpi=200)
+    fig.patch.set_facecolor(bg); ax.set_facecolor(bg)
+    for n, f1, g, kind in pts:
+        ax.plot(g / 1e3, f1, "o", ms=9 * scale, color=COLORS[kind], mec=bg, mew=1.5 * scale, zorder=3)
+        dx, dy, ha = OFFSET.get(n, (10, 3, "left"))
+        ax.annotate(f"{NAMES[n]}: {f1:.3f}", (g / 1e3, f1), xytext=(dx * scale, dy * scale), textcoords="offset points",
+                    fontsize=8 * scale, color=INK, ha=ha)
+    ax.set_xlim(0, 33); ax.set_ylim(0.84, 0.93)
+    ax.set_xlabel("thousand GFLOPs on the public test set" if short else
+                  "thousand GFLOPs, one pass over the public test set (organizers' profiler)", color=MUTED, fontsize=9 * scale)
+    ax.set_ylabel("validation mean F1" if short else "mean F1 on validation (tuned thresholds)", color=MUTED, fontsize=9 * scale)
+    if title:
+        ax.set_title("Accuracy against compute. CodeBERT baseline: 2,667 thousand GFLOPs (off scale)", color=INK, fontsize=10, loc="left")
+    ax.grid(True, axis="y", color=GRID, lw=0.8); ax.set_axisbelow(True)
+    for s in ("top", "right"): ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"): ax.spines[s].set_color(GRID)
+    ax.tick_params(colors=MUTED, labelsize=8 * scale)
+    for kind, label in (("ours", "our CNN (from scratch, skips padding)"), ("pretrained", "pretrained, fine-tuned (pads to 512)")):
+        ax.plot([], [], "o", ms=6 * scale, color=COLORS[kind], label=label)
+    ax.legend(frameon=False, fontsize=8 * scale, labelcolor=INK, loc=legend)
+    fig.tight_layout(); fig.savefig(path, facecolor=bg); plt.close(fig)
+
+
 out = ROOT / "figures"; out.mkdir(exist_ok=True)
-fig.tight_layout(); fig.savefig(out / "f1_vs_cost.png", facecolor=SURFACE)
-print("wrote", out / "f1_vs_cost.png", "with", len(pts), "models")
+draw(out / "f1_vs_cost.png")
+# Paper version: column width (3.5 in), no in-figure title (the caption says it), white background, vector.
+draw(out / "f1_vs_cost.pdf", size=(3.5, 2.5), scale=0.8, title=False, bg="white", short=True, legend="center right")
+print("wrote", out / "f1_vs_cost.png", "and .pdf with", len(pts), "models")
